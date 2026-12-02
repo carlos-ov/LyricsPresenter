@@ -65,6 +65,16 @@
         });
     }
 
+    // Inserta texto plano respetando los saltos de línea sin usar innerHTML,
+    // de modo que las letras importadas no puedan inyectar HTML/JS.
+    function setPlainText(container, raw) {
+        container.textContent = "";
+        String(raw).split("\n").forEach((line, i) => {
+            if (i > 0) container.appendChild(document.createElement("br"));
+            container.appendChild(document.createTextNode(line));
+        });
+    }
+
     function setLine(text) {
         let raw = text || "";
         raw = raw.replace(/\\n/g, '\n');
@@ -75,21 +85,19 @@
         if (hasMusicSymbol) ensureMusicStyle();
         if (useAnimation) {
             if (hasMusicSymbol) {
-                const html = raw.replace(/\n/g, '<br>');
                 container.classList.remove("fade-animated");
                 container.classList.add("text");
                 container.classList.add(MUSIC_CLASS);
-                container.innerHTML = html;
+                setPlainText(container, raw);
             } else {
                 container.classList.remove(MUSIC_CLASS);
                 animateText(raw);
             }
         } else {
-            const html = raw.replace(/\n/g, '<br>');
             container.classList.remove("fade-animated");
             container.classList.remove(MUSIC_CLASS);
             container.classList.add("text");
-            container.innerHTML = html;
+            setPlainText(container, raw);
         }
     }
 

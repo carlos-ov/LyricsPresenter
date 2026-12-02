@@ -51,14 +51,15 @@ npm start
 
 Desde PowerShell (raíz del proyecto):
 
-Con icono (opcional, coloca `app.ico` en la raíz):
 ```powershell
-npx electron-packager . "Lyrics Presenter" --platform=win32 --arch=x64 --overwrite --out=release --no-asar --icon=app.ico
+npm run pack
 ```
 
-Sin icono:
+El resultado queda en `release/Lyrics Presenter-win32-x64/`.
+
+Si quieres añadir un icono, coloca `app.ico` en la raíz y ejecuta:
 ```powershell
-npx electron-packager . "Lyrics Presenter" --platform=win32 --arch=x64 --overwrite --out=release --no-asar
+npx electron-packager . "Lyrics Presenter" --platform=win32 --arch=x64 --overwrite --out=release --no-asar --icon=app.ico
 ```
 
 Salida esperada:

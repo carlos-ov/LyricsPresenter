@@ -267,10 +267,21 @@
     }
 
     function updatePreview(text) {
-        const safe = (text || "").replace(/§/g, "<br>");
-        els.previewText.innerHTML = safe || "Sin proyección";
-        els.previewText.style.fontSize = "1.5vh";
-        window.api.sendToProjection({ type: "setLine", text: text || "" });
+        const container = els.previewText;
+        const value = text || "";
+        // Construir el contenido con text nodes: las letras importadas nunca se
+        // interpretan como HTML (evita XSS almacenado desde archivos JSON/TXT).
+        container.textContent = "";
+        container.style.fontSize = "1.5vh";
+        if (!value) {
+            container.textContent = "Sin proyección";
+        } else {
+            value.split("§").forEach((part, i) => {
+                if (i > 0) container.appendChild(document.createElement("br"));
+                container.appendChild(document.createTextNode(part));
+            });
+        }
+        window.api.sendToProjection({ type: "setLine", text: value });
     }
 
     function setBackgroundFromFile(file) {

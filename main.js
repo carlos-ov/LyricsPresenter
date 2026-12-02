@@ -1,16 +1,48 @@
 // Lyrics Presenter - main.js
 
-const { app, BrowserWindow, ipcMain, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, Menu, dialog } = require('electron');
 const path = require('path');
+const fs = require('fs');
+const { pathToFileURL } = require('url');
 const Store = require('./store');
-require('@electron/remote/main').initialize();
+
+// Sandbox para todos los renderers: el preload solo expone la API mínima.
+app.enableSandbox();
 
 let controlWindow = null;
 let projectionWindow = null;
 let isQuitting = false;
 const store = new Store(app.getPath('userData'), 'library.json');
-const { Menu, dialog } = require("electron");
-const fs = require("fs");
+
+const CONTROL_PAGE = pathToFileURL(path.join(__dirname, 'control.html')).toString();
+const PROJECTION_PAGE = pathToFileURL(path.join(__dirname, 'projection.html')).toString();
+
+// Comprueba que una llamada IPC venga del frame principal y de la ventana
+// esperada, para que un contenido no confiable no pueda invocar privilegios.
+function isTrustedSender(event, win, expectedUrl) {
+    if (!win || win.isDestroyed()) return false;
+    if (event.sender !== win.webContents) return false;
+    const frame = event.senderFrame;
+    if (!frame || frame.parent !== null) return false;
+    try {
+        return frame.url === expectedUrl;
+    } catch (e) {
+        return false;
+    }
+}
+
+function assertTrustedSender(event, win, expectedUrl) {
+    if (!isTrustedSender(event, win, expectedUrl)) {
+        throw new Error('Origen no autorizado para la llamada IPC.');
+    }
+}
+
+// Bloquea navegaciones, ventanas nuevas y webviews dentro de la app.
+function applySecurityHardening(win) {
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event) => event.preventDefault());
+    win.webContents.on('will-attach-webview', (event) => event.preventDefault());
+}
 
 function createControlWindow() {
     controlWindow = new BrowserWindow({
@@ -24,12 +56,14 @@ function createControlWindow() {
             preload: path.join(__dirname, 'preload.js'),
             contextIsolation: true,
             nodeIntegration: false,
+            sandbox: true,
+            webviewTag: false,
             spellcheck: false
         }
     });
 
+    applySecurityHardening(controlWindow);
     controlWindow.loadFile(path.join(__dirname, 'control.html'));
-    require('@electron/remote/main').enable(controlWindow.webContents);
 
     controlWindow.on('closed', () => {
         try {
@@ -53,6 +87,7 @@ function createProjectionWindow(displayId = null, options = {}) {
     let targetDisplay = displayId
         ? displays.find(d => d.id === displayId)
         : screen.getPrimaryDisplay();
+    if (!targetDisplay) targetDisplay = screen.getPrimaryDisplay();
 
     const width = targetDisplay.bounds.width;
     const height = targetDisplay.bounds.height;
@@ -75,10 +110,13 @@ function createProjectionWindow(displayId = null, options = {}) {
         webPreferences: {
             preload: path.join(__dirname, 'preload-projection.js'),
             contextIsolation: true,
-            nodeIntegration: false
+            nodeIntegration: false,
+            sandbox: true,
+            webviewTag: false
         }
     });
 
+    applySecurityHardening(projectionWindow);
     projectionWindow.loadFile(path.join(__dirname, 'projection.html'));
 
     projectionWindow.on('closed', () => {
@@ -86,6 +124,11 @@ function createProjectionWindow(displayId = null, options = {}) {
         controlWindow?.webContents.send('projection-closed');
     });
 }
+
+app.on('web-contents-created', (event, contents) => {
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    contents.on('will-attach-webview', (e) => e.preventDefault());
+});
 
 app.whenReady().then(() => {
     createControlWindow();
@@ -114,27 +157,32 @@ app.on('window-all-closed', () => {
     }
 });
 
-ipcMain.on('open-projection', (event, displayId, options) => {
-    createProjectionWindow(displayId, options);
+ipcMain.on('open-projection', (event, displayId) => {
+    if (!isTrustedSender(event, controlWindow, CONTROL_PAGE)) return;
+    createProjectionWindow(displayId);
 });
 
-ipcMain.on('close-projection', () => {
-    if (projectionWindow) projectionWindow.close();
+ipcMain.on('close-projection', (event) => {
+    if (!isTrustedSender(event, controlWindow, CONTROL_PAGE)) return;
+    if (projectionWindow && !projectionWindow.isDestroyed()) projectionWindow.close();
 });
 
 ipcMain.on('to-projection', (event, msg) => {
+    if (!isTrustedSender(event, controlWindow, CONTROL_PAGE)) return;
     if (projectionWindow && !projectionWindow.isDestroyed()) {
         projectionWindow.webContents.send('to-projection', msg);
     }
 });
 
-ipcMain.on('projection-request-toggle', () => {
+ipcMain.on('projection-request-toggle', (event) => {
+    if (!isTrustedSender(event, projectionWindow, PROJECTION_PAGE)) return;
     if (controlWindow && !controlWindow.isDestroyed()) {
         controlWindow.webContents.send('projection-request-toggle');
     }
 });
 
-ipcMain.handle('list-displays', () => {
+ipcMain.handle('list-displays', (event) => {
+    assertTrustedSender(event, controlWindow, CONTROL_PAGE);
     return screen.getAllDisplays().map(d => ({
         id: d.id,
         bounds: d.bounds,
@@ -143,19 +191,34 @@ ipcMain.handle('list-displays', () => {
     }));
 });
 
-ipcMain.handle('get-projection-source', () => {
+ipcMain.handle('get-projection-source', (event) => {
+    assertTrustedSender(event, controlWindow, CONTROL_PAGE);
     if (!projectionWindow || projectionWindow.isDestroyed()) return null;
     return projectionWindow.getMediaSourceId();
 });
 
-ipcMain.handle('store-get', () => store.get());
-ipcMain.handle('store-set', (event, data) => store.set(data));
+ipcMain.handle('store-get', (event) => {
+    assertTrustedSender(event, controlWindow, CONTROL_PAGE);
+    return store.get();
+});
 
-ipcMain.handle('save-file', async (event, { defaultName, content, title }) => {
+ipcMain.handle('store-set', (event, data) => {
+    assertTrustedSender(event, controlWindow, CONTROL_PAGE);
+    if (!Array.isArray(data)) throw new Error('Datos de biblioteca inválidos.');
+    return store.set(data);
+});
+
+ipcMain.handle('save-file', async (event, payload) => {
+    assertTrustedSender(event, controlWindow, CONTROL_PAGE);
+    const { defaultName, content, title } = payload || {};
+    if (typeof content !== 'string') throw new Error('Contenido inválido.');
+    const safeName = typeof defaultName === 'string' && defaultName
+        ? path.basename(defaultName)
+        : 'Biblioteca.json';
     try {
         const res = await dialog.showSaveDialog({
-            title: title || 'Exportar biblioteca',
-            defaultPath: defaultName || 'Biblioteca.json',
+            title: typeof title === 'string' && title ? title : 'Exportar biblioteca',
+            defaultPath: safeName,
             filters: [{ name: 'JSON', extensions: ['json'] }]
         });
         if (res.canceled) return null;
